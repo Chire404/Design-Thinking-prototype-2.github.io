@@ -129,7 +129,7 @@ def get_user_transactions():
                 SELECT id, transaction_code, transaction_type, amount, balance_before,
                        balance_after, reference_type, reference_id, description, created_at
                 FROM wallet_transactions
-                WHERE user_id = ?
+                WHERE user_id = ? AND transaction_type != 'USAGE'
                 ORDER BY id DESC LIMIT 150
                 """,
                 (user_id,),

@@ -12,6 +12,7 @@ from backend.services.admin_service import (
     admin_adjust_wallet_balance,
     admin_bulk_update_user_priority_csv,
     admin_delete_priority_category,
+    admin_import_scan_logs_csv,
     admin_review_priority_request,
     admin_update_single_user_priority,
     admin_upsert_priority_category,
@@ -323,6 +324,29 @@ def scan_logs_export():
             "Cache-Control": "no-store",
         },
     )
+
+
+@admin_bp.post("/scan-logs/import-csv")
+@require_admin
+def scan_logs_import_csv():
+    csv_text = ""
+    if request.files and "file" in request.files:
+        raw = request.files["file"].read()
+        csv_text = raw.decode("utf-8-sig", errors="replace")
+    else:
+        body = request.get_json(silent=True) or {}
+        csv_text = str(body.get("content") or body.get("csv_content") or "")
+
+    res = admin_import_scan_logs_csv(
+        admin_id=int(g.auth["user_id"]),
+        csv_text=csv_text,
+        ip_address=client_ip(),
+    )
+    msg = (
+        f"Đã xử lý {res['total_rows']} dòng CSV: nhập mới {res['imported_count']} lượt quét, "
+        f"bỏ qua {res['skipped_count']} bản ghi trùng, lỗi {res['error_count']}."
+    )
+    return api_success(res, msg)
 
 
 @admin_bp.get("/topups")

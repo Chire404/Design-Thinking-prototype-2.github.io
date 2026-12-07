@@ -626,29 +626,6 @@ def scan_and_deduct_qr(
                     raise AppError("INSUFFICIENT_BALANCE", "Số dư ví không đủ để thực hiện giao dịch.", 400)
                 balance_after = balance_before - fare
 
-                wallet_tx_code = generate_tx_code("WLT")
-                conn.execute(
-                    """
-                    INSERT INTO wallet_transactions (
-                        transaction_code, user_id, wallet_id, transaction_type, approval_mode,
-                        amount, balance_before, balance_after, reference_type, reference_id,
-                        admin_id, description, created_at
-                    ) VALUES (?, ?, ?, 'USAGE', 'AUTO', ?, ?, ?, 'USAGE_TRANSACTION', ?, ?, ?, ?)
-                    """,
-                    (
-                        wallet_tx_code,
-                        user_id,
-                        wallet["id"],
-                        fare,
-                        balance_before,
-                        balance_after,
-                        usage_tx_code,
-                        admin_id,
-                        f"Quét Vé Lượt thẻ {card_number} qua cổng kiểm soát (-{format_vnd(fare)})",
-                        now_iso,
-                    ),
-                )
-
             usage_cur = conn.execute(
                 """
                 INSERT INTO usage_transactions (

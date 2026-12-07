@@ -615,7 +615,7 @@ def list_admin_transactions(
         FROM wallet_transactions wt
         JOIN users u ON u.id = wt.user_id
         LEFT JOIN users a ON a.id = wt.admin_id
-        WHERE 1 = 1
+        WHERE wt.transaction_type != 'USAGE'
     """
     params: list = []
 
@@ -677,9 +677,9 @@ def list_admin_scan_logs(
 
     sql = """
         SELECT sl.*,
-               u.full_name AS user_name,
+               COALESCE(NULLIF(sl.imported_user_name, ''), u.full_name) AS user_name,
                u.username,
-               u.vehicle_plate,
+               COALESCE(NULLIF(sl.imported_vehicle_plate, ''), u.vehicle_plate) AS vehicle_plate,
                u.priority_type,
                u.priority_status,
                a.full_name AS admin_name,
@@ -715,16 +715,18 @@ def list_admin_scan_logs(
         sql += """
             AND (
                 u.full_name LIKE ?
+                OR sl.imported_user_name LIKE ?
                 OR u.username LIKE ?
                 OR sl.card_number LIKE ?
                 OR u.vehicle_plate LIKE ?
+                OR sl.imported_vehicle_plate LIKE ?
                 OR ut.transaction_code LIKE ?
                 OR up.pass_code LIKE ?
                 OR sl.error_code LIKE ?
                 OR sl.message LIKE ?
             )
         """
-        params.extend([like, like, like, like, like, like, like, like])
+        params.extend([like] * 10)
 
     if date_from:
         sql += " AND sl.created_at >= ?"
@@ -799,6 +801,224 @@ def list_admin_scan_logs(
             "wallet_revenue": wallet_revenue,
             "wallet_revenue_formatted": format_vnd(wallet_revenue),
         },
+    }
+
+
+def admin_import_scan_logs_csv(admin_id: int, csv_text: str, ip_address: str = "") -> dict:
+    """Import Gate Scan Logs from a UTF-8 / UTF-8-BOM CSV file (supports exported VeloPass CSV & custom gate CSV)."""
+    import csv
+    import io
+
+    cleaned = (csv_text or "").lstrip("\ufeff").strip()
+    if not cleaned:
+        raise AppError("EMPTY_CSV", "File CSV tải lên đang trống hoặc không có dữ liệu.", 400)
+
+    reader = csv.DictReader(io.StringIO(cleaned))
+    if not reader.fieldnames:
+        raise AppError("INVALID_CSV", "File CSV không có dòng tiêu đề cột (Header).", 400)
+
+    def _pick(row_norm: dict, *keys: str) -> str:
+        for k in keys:
+            val = row_norm.get(k)
+            if val is not None and str(val).strip() != "":
+                return str(val).strip()
+        return ""
+
+    def _parse_int_opt(val: str) -> int | None:
+        if not val:
+            return None
+        digits = "".join(ch for ch in val if ch.isdigit() or ch == "-")
+        if digits in ("", "-"):
+            return None
+        try:
+            return int(digits)
+        except ValueError:
+            return None
+
+    now_iso = utc_now_iso()
+    total_rows = 0
+    imported_count = 0
+    skipped_count = 0
+    errors: list[str] = []
+
+    with atomic_transaction() as conn:
+        settings = get_system_settings_in_tx(conn)
+        default_fare = int(settings["fare_amount"])
+
+        # Preload lookup maps for fast user matching
+        all_users = conn.execute(
+            """
+            SELECT u.id, u.username, u.full_name, u.vehicle_plate, vc.card_number
+            FROM users u
+            LEFT JOIN virtual_cards vc ON vc.user_id = u.id
+            WHERE u.role = 'USER'
+            """
+        ).fetchall()
+        by_username = {str(u["username"] or "").lower(): u for u in all_users if u["username"]}
+        by_card = {str(u["card_number"] or "").upper(): u for u in all_users if u["card_number"]}
+        by_plate = {str(u["vehicle_plate"] or "").upper(): u for u in all_users if u["vehicle_plate"]}
+
+        for line_idx, raw_row in enumerate(reader, start=2):
+            if not raw_row or not any(str(v or "").strip() for v in raw_row.values()):
+                continue
+            total_rows += 1
+            norm = {str(k or "").strip().lower(): (str(v).strip() if v is not None else "") for k, v in raw_row.items()}
+
+            tx_code = _pick(norm, "mã giao dịch lượt đi", "transaction_code", "ma_gd", "usage_tx_code").lstrip("'")
+            status_raw = _pick(norm, "trạng thái", "status", "trang_thai").upper()
+            cat_raw = _pick(norm, "phân loại lượt quét", "scan_type", "scan_category", "payment_method", "phan_loai")
+            err_code = _pick(norm, "mã lỗi", "error_code", "ma_loi").upper()
+            u_name = _pick(norm, "hành khách", "user_name", "full_name", "hanh_khach").lstrip("'")
+            u_login = _pick(norm, "username", "user", "tài khoản").lstrip("'")
+            v_plate = _pick(norm, "biển số xe", "biển số", "vehicle_plate", "bien_so").lstrip("'").upper()
+            c_num = _pick(norm, "mã thẻ", "card_number", "ma_the").lstrip("'").upper()
+            pass_code = _pick(norm, "mã vé tháng", "pass_code", "ma_ve_thang").lstrip("'")
+            raw_amt_str = _pick(norm, "biến động ví (vnđ)", "amount", "signed_amount", "phí trừ (vnđ)", "phi")
+            raw_bal_before = _pick(norm, "số dư trước (vnđ)", "balance_before", "so_du_truoc")
+            raw_bal_after = _pick(norm, "số dư sau (vnđ)", "balance_after", "so_du_sau")
+            msg = _pick(norm, "chi tiết / lý do", "message", "reason", "chi_tiet", "ly_do").lstrip("'")
+            created_at = _pick(norm, "thời gian (utc)", "created_at", "timestamp", "thoi_gian") or now_iso
+
+            if not status_raw:
+                status_raw = "FAILED" if (err_code or "lỗi" in cat_raw.lower() or "failed" in cat_raw.lower()) else "SUCCESS"
+            if status_raw not in ("SUCCESS", "FAILED"):
+                errors.append(f"Dòng {line_idx}: Trạng thái '{status_raw}' không hợp lệ (chỉ nhận SUCCESS hoặc FAILED).")
+                continue
+
+            matched_user = (
+                by_username.get(u_login.lower())
+                or by_card.get(c_num)
+                or (by_plate.get(v_plate) if v_plate else None)
+            )
+            uid = int(matched_user["id"]) if matched_user else None
+            if matched_user:
+                if not c_num:
+                    c_num = str(matched_user["card_number"] or "")
+                if not u_name:
+                    u_name = str(matched_user["full_name"] or "")
+                if not v_plate:
+                    v_plate = str(matched_user["vehicle_plate"] or "")
+
+            if not (uid or u_name or c_num or v_plate or msg):
+                errors.append(f"Dòng {line_idx}: Thiếu thông tin nhận diện hành khách / thẻ / biển số.")
+                continue
+
+            # Determine amount & category
+            cat_upper = cat_raw.upper()
+            is_monthly = (
+                "MONTHLY" in cat_upper
+                or "VÉ THÁNG" in cat_upper
+                or "VE THANG" in cat_upper
+                or bool(pass_code)
+            )
+            parsed_amt = _parse_int_opt(raw_amt_str)
+            if status_raw == "FAILED":
+                amount_val = 0
+                if not err_code:
+                    err_code = "IMPORTED_FAILED"
+                if not msg:
+                    msg = f"Lượt quét lỗi nhập từ CSV ({err_code})"
+            elif is_monthly:
+                amount_val = 0
+                err_code = ""
+                if not msg:
+                    msg = f"Quét hợp lệ bằng Vé Tháng {pass_code or '(CSV)'} (0 VNĐ)"
+                elif "Vé Tháng" not in msg:
+                    msg = f"{msg} — Vé Tháng (0 VNĐ)"
+            else:
+                amount_val = abs(parsed_amt) if parsed_amt is not None else default_fare
+                err_code = ""
+                if not msg:
+                    msg = f"Quét hợp lệ thẻ {c_num or v_plate} (-{format_vnd(amount_val)})"
+
+            bal_before = _parse_int_opt(raw_bal_before)
+            bal_after = _parse_int_opt(raw_bal_after)
+            if bal_before is not None and bal_before < 0:
+                bal_before = abs(bal_before)
+            if bal_after is not None and bal_after < 0:
+                bal_after = abs(bal_after)
+
+            # Deduplicate against existing scan_logs (e.g. re-uploading an exported CSV report)
+            if tx_code:
+                dup_tx = conn.execute(
+                    """
+                    SELECT sl.id FROM scan_logs sl
+                    JOIN usage_transactions ut ON ut.id = sl.usage_transaction_id
+                    WHERE ut.transaction_code = ?
+                    LIMIT 1
+                    """,
+                    (tx_code,),
+                ).fetchone()
+                if dup_tx:
+                    skipped_count += 1
+                    continue
+
+            dup_row = conn.execute(
+                """
+                SELECT id FROM scan_logs
+                WHERE card_number = ? AND created_at = ? AND status = ? AND message = ?
+                LIMIT 1
+                """,
+                (c_num, created_at, status_raw, msg),
+            ).fetchone()
+            if dup_row:
+                skipped_count += 1
+                continue
+
+            idem_key = f"CSV-SCAN-{tx_code or line_idx}-{created_at[:19]}-{imported_count}"
+            conn.execute(
+                """
+                INSERT INTO scan_logs (
+                    admin_id, user_id, card_number, usage_transaction_id, idempotency_key,
+                    status, error_code, message, amount, balance_before, balance_after,
+                    imported_user_name, imported_vehicle_plate, created_at
+                ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    admin_id,
+                    uid,
+                    c_num,
+                    idem_key[:96],
+                    status_raw,
+                    err_code,
+                    msg,
+                    amount_val,
+                    bal_before,
+                    bal_after,
+                    u_name,
+                    v_plate,
+                    created_at,
+                ),
+            )
+            imported_count += 1
+
+        conn.execute(
+            """
+            INSERT INTO audit_logs (admin_id, action, target_type, target_id, metadata_json, ip_address, created_at)
+            VALUES (?, 'IMPORT_SCAN_LOGS_CSV', 'SCAN_LOGS', 'CSV', ?, ?, ?)
+            """,
+            (
+                admin_id,
+                json.dumps(
+                    {
+                        "total_rows": total_rows,
+                        "imported_count": imported_count,
+                        "skipped_count": skipped_count,
+                        "error_count": len(errors),
+                    },
+                    ensure_ascii=False,
+                ),
+                ip_address[:64],
+                now_iso,
+            ),
+        )
+
+    return {
+        "total_rows": total_rows,
+        "imported_count": imported_count,
+        "skipped_count": skipped_count,
+        "error_count": len(errors),
+        "errors": errors[:20],
     }
 
 

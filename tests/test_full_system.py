@@ -581,12 +581,16 @@ def test_21_to_25_admin_operations_ledger_and_audit_logs(app):
     assert sys_upd.status_code == 200
     assert len(sys_upd.get_json()["data"]["fare_history"]) == 1
 
-    # Test 24: Transaction history & filters accuracy
+    # Test 24: Transaction ledger stores ONLY financial/pass transactions (gate scans are stored exclusively in scan_logs!)
     tx_res = adm_client.get("/api/admin/transactions?user=hoangnam", headers=adm_auth).get_json()["data"]["transactions"]
-    assert len(tx_res) == 2
-    assert tx_res[0]["transaction_type"] == "USAGE"
-    assert tx_res[0]["balance_before"] == 40000
-    assert tx_res[0]["balance_after"] == 36000
+    assert len(tx_res) == 1
+    assert tx_res[0]["transaction_type"] == "TOPUP"
+    assert tx_res[0]["balance_after"] == 40000
+
+    scan_res = adm_client.get("/api/admin/scan-logs?user=hoangnam", headers=adm_auth).get_json()["data"]["scan_logs"]
+    assert len(scan_res) >= 1
+    assert scan_res[0]["balance_before"] == 40000
+    assert scan_res[0]["balance_after"] == 36000
 
     # Test 25: Audit logs recorded all critical admin actions
     logs = adm_client.get("/api/admin/audit-logs", headers=adm_auth).get_json()["data"]["audit_logs"]

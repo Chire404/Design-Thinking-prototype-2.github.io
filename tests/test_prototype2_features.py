@@ -587,13 +587,17 @@ def test_p2_09_admin_ledger_export_csv_and_xlsx_and_clean_ui_labels(app):
     u_auth = {"Authorization": f"Bearer {tok_u}"}
     adm_auth = {"Authorization": f"Bearer {adm_token}"}
 
-    # Generate 1 MANUAL top-up (50.000 VND) + 1 AUTO usage scan (-4.000 VND)
+    # Generate 1 MANUAL top-up (50.000 VND) + 1 AUTO pass purchase (-30.000 VND) + 1 gate scan (-4.000 VND, excluded from ledger!)
     ord_50k = u_client.post("/api/topups", headers=u_auth, json={"amount": 50000}).get_json()["data"]
     adm_client.post(
         f"/api/admin/topups/{ord_50k['id']}/confirm",
         headers=adm_auth,
         json={"bank_reference": "STMT-EXP-50K", "note": "Khớp sao kê"},
     )
+    plans = u_client.get("/api/passes/my", headers=u_auth).get_json()["data"]["plans"]
+    weekly_plan = next(p for p in plans if p["code"] == "WEEKLY_COMMUTER")
+    u_client.post("/api/passes/purchase", headers=u_auth, json={"plan_id": weekly_plan["id"]})
+
     qr_tok = u_client.post("/api/qr/issue", headers=u_auth, json={"ticket_mode": "SINGLE"}).get_json()["data"]["qr_token"]
     adm_client.post("/api/qr/scan", headers=adm_auth, json={"qr_token": qr_tok})
 
@@ -606,7 +610,7 @@ def test_p2_09_admin_ledger_export_csv_and_xlsx_and_clean_ui_labels(app):
     assert bad_fmt.status_code == 400
     assert bad_fmt.get_json()["error"]["code"] == "INVALID_FORMAT"
 
-    # 3. Export CSV (UTF-8 BOM) with user filter
+    # 3. Export CSV (UTF-8 BOM) with user filter — gate scans (USAGE) must NOT be in wallet ledger!
     csv_res = adm_client.get("/api/admin/transactions/export?format=csv&user=export_tester", headers=adm_auth)
     assert csv_res.status_code == 200
     assert "text/csv" in csv_res.content_type
@@ -617,15 +621,16 @@ def test_p2_09_admin_ledger_export_csv_and_xlsx_and_clean_ui_labels(app):
     assert "Phạm Xuất File" in csv_text
     assert "THỦ CÔNG" in csv_text
     assert "TỰ ĐỘNG" in csv_text
-    assert "50000" in csv_text and "-4000" in csv_text
+    assert "50000" in csv_text and "-30000" in csv_text
+    assert "USAGE" not in csv_text
 
-    # Filtered export (MANUAL only -> must exclude AUTO usage row)
+    # Filtered export (MANUAL only -> must exclude AUTO pass purchase row)
     csv_manual = adm_client.get(
         "/api/admin/transactions/export?format=csv&user=export_tester&approval_mode=MANUAL",
         headers=adm_auth,
     ).data.decode("utf-8-sig")
     assert "THỦ CÔNG" in csv_manual
-    assert "USAGE" not in csv_manual
+    assert "PASS_PURCHASE" not in csv_manual
 
     # 4. Export genuine OpenXML XLSX archive
     xlsx_res = adm_client.get("/api/admin/transactions/export?format=xlsx&user=export_tester", headers=adm_auth)
@@ -640,7 +645,8 @@ def test_p2_09_admin_ledger_export_csv_and_xlsx_and_clean_ui_labels(app):
         assert "THỦ CÔNG" in sheet_xml
         assert "TỰ ĐỘNG" in sheet_xml
         assert "<v>50000</v>" in sheet_xml
-        assert "<v>-4000</v>" in sheet_xml
+        assert "<v>-30000</v>" in sheet_xml
+        assert "USAGE" not in sheet_xml
 
     # 5. Verify clean UI labels & removed emojis in Admin Ledger and User Home Pass Card
     user_html = u_client.get("/app").get_data(as_text=True)
@@ -1132,6 +1138,52 @@ def test_p2_15_admin_scan_logs_filtering_and_csv_export_with_monthly_pass_and_fa
     assert "Vé Tháng (0 VNĐ)" in csv_text
     assert "Quét lỗi (QR_ALREADY_USED)" in csv_text
     assert "Vé Lượt (Trừ ví)" in csv_text
+
+    # 6. Verify gate scans are NOT stored in Wallet Ledger (/api/admin/transactions)
+    ledger_txs = client.get("/api/admin/transactions?user=scanlog_user", headers=adm_auth).get_json()["data"]["transactions"]
+    assert all(t["transaction_type"] != "USAGE" for t in ledger_txs)
+
+    # 7. Verify Admin HTML separates 'Hành khách' & 'Biển số xe' columns and includes CSV upload UI
+    adm_page = login_admin(app)[0].get("/admin").get_data(as_text=True)
+    assert "<th>Hành khách</th>" in adm_page
+    assert "<th>Biển số xe</th>" in adm_page
+    assert "Hành khách &amp; Biển số" not in adm_page
+    assert "form-import-scan-logs-csv" in adm_page
+
+    # 8. Upload CSV into Scan Logs (both round-trip exported CSV & new offline rows with plate + passenger)
+    import io
+
+    reupload_res = client.post(
+        "/api/admin/scan-logs/import-csv",
+        headers=adm_auth,
+        data={"file": (io.BytesIO(raw_bytes), "exported_scan_logs.csv")},
+        content_type="multipart/form-data",
+    )
+    assert reupload_res.status_code == 200
+    assert reupload_res.get_json()["data"]["skipped_count"] == 3
+    assert reupload_res.get_json()["data"]["imported_count"] == 0
+
+    offline_csv = (
+        "Hành khách,Username,Biển số xe,Mã thẻ,Trạng thái,Phân loại lượt quét,Mã lỗi,Biến động ví (VNĐ),Chi tiết / Lý do,Thời gian (UTC)\n"
+        "Phạm Nhật Ký,scanlog_user,59X1-888.99,,SUCCESS,Vé Tháng (0 VNĐ),,0,Quét cổng phụ Vé Tháng (0 VNĐ),2026-12-04T08:00:00Z\n"
+        "Khách Vãng Lai,,51G-777.66,VP-0000-1111-2222,FAILED,Quét lỗi,EXPIRED_QR,0,Mã QR hết hạn tại cổng 2,2026-12-04T08:05:00Z\n"
+    )
+    imp_res = client.post(
+        "/api/admin/scan-logs/import-csv",
+        headers=adm_auth,
+        json={"content": offline_csv},
+    )
+    assert imp_res.status_code == 200
+    imp_data = imp_res.get_json()["data"]
+    assert imp_data["imported_count"] == 2
+    assert imp_data["error_count"] == 0
+
+    plate_search = client.get("/api/admin/scan-logs?user=51G-777.66", headers=adm_auth).get_json()["data"]["scan_logs"]
+    assert len(plate_search) == 1
+    assert plate_search[0]["user_name"] == "Khách Vãng Lai"
+    assert plate_search[0]["vehicle_plate"] == "51G-777.66"
+    assert plate_search[0]["error_code"] == "EXPIRED_QR"
+
 
 
 

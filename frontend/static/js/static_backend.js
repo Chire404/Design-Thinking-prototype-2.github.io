@@ -10,9 +10,9 @@
 (() => {
   if (!window.__VP_STATIC_SITE__) return;
 
-  const DB_KEY = "velopass_static_db_v2_12";
-  const SESSION_KEY = "velopass_static_session_v2_12";
-  const USED_CROSS_QR_KEY = "velopass_static_used_qrs_v2_12";
+  const DB_KEY = "velopass_static_db_v2_13";
+  const SESSION_KEY = "velopass_static_session_v2_13";
+  const USED_CROSS_QR_KEY = "velopass_static_used_qrs_v2_13";
   const SIGN_SALT = "VP-PROTO2-GH-PAGES-2026-SIG";
   const bc = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("velopass_static_sse_v1") : null;
 
@@ -443,20 +443,6 @@
         },
       ],
       wallet_transactions: [
-        {
-          id: 2,
-          transaction_code: "WLT-20261201-USAGE001",
-          user_id: 2,
-          transaction_type: "USAGE",
-          approval_mode: "AUTO",
-          amount: 4000,
-          signed_amount: -4000,
-          balance_before: 104000,
-          balance_after: 100000,
-          admin_name: "Điều hành Trung tâm VeloPass",
-          description: "Quét Vé Lượt thẻ VP-2847-4013-2196 qua cổng kiểm soát (-4.000 VNĐ)",
-          created_at: now,
-        },
         {
           id: 1,
           transaction_code: "WLT-20261201-TOPUP001",
@@ -1142,21 +1128,6 @@
         balAfter = balBefore - fare;
         localUser.balance = balAfter;
         localUser.total_spent = Number(localUser.total_spent || 0) + fare;
-
-        db.wallet_transactions.unshift({
-          id: ++db.seq.ledger,
-          transaction_code: txCode("WLT"),
-          user_id: localUser.id,
-          transaction_type: "USAGE",
-          approval_mode: "AUTO",
-          amount: fare,
-          signed_amount: -fare,
-          balance_before: balBefore,
-          balance_after: balAfter,
-          admin_name: adminUser.full_name,
-          description: `Quét Vé Lượt thẻ ${localUser.card_number} qua cổng kiểm soát (-${formatVND(fare)})`,
-          created_at: now,
-        });
       }
 
       if (localToken) {
@@ -2004,6 +1975,140 @@
         ]);
       });
       return { __rawResponse: csvResponse("velopass_nhat_ky_cong_quet.csv", rows) };
+    }
+
+    if (path === "/api/admin/scan-logs/import-csv" && method === "POST") {
+      const adm = requireAdmin();
+      const csvText = body._csvText || body.content || body.csv_content || "";
+      const records = parseCsvText(csvText);
+      if (!records.length) {
+        throw apiErr("EMPTY_CSV", "File CSV tải lên đang trống hoặc không có dòng dữ liệu hợp lệ.", 400);
+      }
+      const fare = Number(db.system_settings.fare_amount) || 4000;
+      const pick = (obj, ...keys) => {
+        for (const k of keys) {
+          if (obj[k] !== undefined && String(obj[k]).trim() !== "") return String(obj[k]).trim();
+        }
+        return "";
+      };
+      let imported = 0;
+      let skipped = 0;
+      const errors = [];
+
+      records.forEach((r, idx) => {
+        const txC = pick(r, "mã giao dịch lượt đi", "transaction_code", "ma_gd").replace(/^'+/, "");
+        let stRaw = pick(r, "trạng thái", "status", "trang_thai").toUpperCase();
+        const catRaw = pick(r, "phân loại lượt quét", "scan_type", "scan_category", "payment_method");
+        let errCode = pick(r, "mã lỗi", "error_code", "ma_loi").toUpperCase();
+        let uName = pick(r, "hành khách", "user_name", "full_name", "hanh_khach").replace(/^'+/, "");
+        const uLogin = pick(r, "username", "user", "tài khoản").replace(/^'+/, "");
+        let vPlate = pick(r, "biển số xe", "biển số", "vehicle_plate", "bien_so").replace(/^'+/, "").toUpperCase();
+        let cNum = pick(r, "mã thẻ", "card_number", "ma_the").replace(/^'+/, "").toUpperCase();
+        const passCode = pick(r, "mã vé tháng", "pass_code", "ma_ve_thang").replace(/^'+/, "");
+        const rawAmt = pick(r, "biến động ví (vnđ)", "amount", "signed_amount", "phí trừ (vnđ)");
+        const rawBefore = pick(r, "số dư trước (vnđ)", "balance_before");
+        const rawAfter = pick(r, "số dư sau (vnđ)", "balance_after");
+        let msg = pick(r, "chi tiết / lý do", "message", "reason").replace(/^'+/, "");
+        const createdAt = pick(r, "thời gian (utc)", "created_at", "timestamp") || nowIso();
+
+        if (!stRaw) {
+          stRaw = errCode || /lỗi|failed/i.test(catRaw) ? "FAILED" : "SUCCESS";
+        }
+        if (stRaw !== "SUCCESS" && stRaw !== "FAILED") {
+          errors.push(`Dòng ${idx + 2}: Trạng thái '${stRaw}' không hợp lệ.`);
+          return;
+        }
+
+        const matched = db.users.find(
+          (u) =>
+            u.role === "USER" &&
+            ((uLogin && u.username.toLowerCase() === uLogin.toLowerCase()) ||
+              (cNum && (u.card_number || "").toUpperCase() === cNum) ||
+              (vPlate && (u.vehicle_plate || "").toUpperCase() === vPlate))
+        );
+        if (matched) {
+          if (!cNum) cNum = matched.card_number || "";
+          if (!uName) uName = matched.full_name || "";
+          if (!vPlate) vPlate = matched.vehicle_plate || "";
+        }
+
+        const isMonthly = /monthly|vé tháng|ve thang/i.test(catRaw) || Boolean(passCode);
+        let amtVal = 0;
+        let payMethod = "WALLET";
+        if (stRaw === "FAILED") {
+          amtVal = 0;
+          payMethod = "";
+          if (!errCode) errCode = "IMPORTED_FAILED";
+          if (!msg) msg = `Lượt quét lỗi nhập từ CSV (${errCode})`;
+        } else if (isMonthly) {
+          amtVal = 0;
+          payMethod = "MONTHLY_PASS";
+          errCode = "";
+          if (!msg) msg = `Quét hợp lệ bằng Vé Tháng ${passCode || "(CSV)"} (0 VNĐ)`;
+        } else {
+          const parsed = parseInt(rawAmt.replace(/[^\d-]/g, ""), 10);
+          amtVal = Number.isNaN(parsed) ? fare : Math.abs(parsed);
+          payMethod = "WALLET";
+          errCode = "";
+          if (!msg) msg = `Quét hợp lệ thẻ ${cNum || vPlate} (-${formatVND(amtVal)})`;
+        }
+
+        const isDup = db.scan_logs.some(
+          (s) =>
+            (txC && s.transaction_code === txC) ||
+            (s.card_number === cNum && s.created_at === createdAt && s.status === stRaw && s.message === msg)
+        );
+        if (isDup) {
+          skipped++;
+          return;
+        }
+
+        const bBefore = rawBefore !== "" ? Math.abs(parseInt(rawBefore.replace(/[^\d-]/g, ""), 10) || 0) : null;
+        const bAfter = rawAfter !== "" ? Math.abs(parseInt(rawAfter.replace(/[^\d-]/g, ""), 10) || 0) : null;
+
+        db.scan_logs.unshift({
+          id: ++db.seq.scan,
+          admin_id: adm.id,
+          user_id: matched ? matched.id : null,
+          user_name: uName || "Không xác định",
+          username: matched ? matched.username : uLogin,
+          vehicle_plate: vPlate,
+          card_number: cNum,
+          transaction_code: txC,
+          pass_code: passCode,
+          payment_method: payMethod,
+          status: stRaw,
+          error_code: errCode,
+          message: msg,
+          amount: amtVal,
+          balance_before: bBefore,
+          balance_after: bAfter,
+          admin_name: adm.full_name,
+          created_at: createdAt,
+        });
+        imported++;
+      });
+
+      db.audit_logs.unshift({
+        id: ++db.seq.audit,
+        admin_id: adm.id,
+        admin_name: adm.full_name,
+        admin_username: adm.username,
+        action: "IMPORT_SCAN_LOGS_CSV",
+        target_type: "SCAN_LOGS",
+        target_id: "CSV",
+        metadata_json: JSON.stringify({ total_rows: records.length, imported_count: imported, skipped_count: skipped }),
+        ip_address: "github.io",
+        created_at: nowIso(),
+      });
+      saveDb(db);
+      return {
+        total_rows: records.length,
+        imported_count: imported,
+        skipped_count: skipped,
+        error_count: errors.length,
+        errors,
+      };
     }
 
     if (path === "/api/admin/topups" && method === "GET") {
