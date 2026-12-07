@@ -617,7 +617,7 @@
       const tbody = document.getElementById("tbody-admin-scan-logs");
       if (!tbody) return;
       if (!logs.length) {
-        tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:#64748B;">Không có lượt quét nào khớp bộ lọc hiện tại.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="10" style="text-align:center;color:#64748B;">Không có lượt quét nào khớp bộ lọc hiện tại.</td></tr>`;
         return;
       }
 
@@ -631,12 +631,12 @@
             ? `<span class="badge badge--APPROVED">VÉ THÁNG (0 VNĐ)</span>`
             : `<span class="badge badge--ACTIVE">VÉ LƯỢT (TRỪ VÍ)</span>`;
           const feeColor = isFail ? "#64748B" : isPass ? "#059669" : "#DC2626";
-          const plateHtml = s.vehicle_plate
-            ? `<div style="margin-top:3px;"><span class="plate-tag">${VP.escapeHtml(s.vehicle_plate)}</span></div>`
-            : "";
           const userHtml = s.user_name
-            ? `<strong>${VP.escapeHtml(s.user_name)}</strong>${s.username ? ` <span class="adm-muted">(@${VP.escapeHtml(s.username)})</span>` : ""}${plateHtml}`
+            ? `<strong>${VP.escapeHtml(s.user_name)}</strong>${s.username ? `<br/><span class="adm-muted">@${VP.escapeHtml(s.username)}</span>` : ""}`
             : `<span class="adm-muted">Không xác định</span>`;
+          const plateCellHtml = s.vehicle_plate
+            ? `<span class="plate-tag">${VP.escapeHtml(s.vehicle_plate)}</span>`
+            : `<span class="adm-muted">Chưa đăng ký</span>`;
           const balText =
             s.balance_before !== null && s.balance_before !== undefined
               ? `${VP.escapeHtml(s.balance_before_formatted)} &rarr; <strong>${VP.escapeHtml(s.balance_after_formatted)}</strong>`
@@ -649,6 +649,7 @@
                 ${s.transaction_code ? `<div class="adm-muted" style="font-size:0.74rem;">${VP.escapeHtml(s.transaction_code)}</div>` : ""}
               </td>
               <td>${userHtml}</td>
+              <td>${plateCellHtml}</td>
               <td class="mono">${VP.escapeHtml(s.card_number || "—")}${s.pass_code ? `<div class="adm-muted" style="font-size:0.72rem;">${VP.escapeHtml(s.pass_code)}</div>` : ""}</td>
               <td>${catBadge}</td>
               <td><strong style="color:${feeColor};">${VP.escapeHtml(s.amount_formatted || "0 VNĐ")}</strong></td>
@@ -716,6 +717,76 @@
       });
       loadAdminScanLogsSection();
     };
+  }
+
+  const btnToggleScanCsv = document.getElementById("btn-toggle-scan-csv-box");
+  const panelScanCsv = document.getElementById("scan-csv-upload-panel");
+  const btnCloseScanCsv = document.getElementById("btn-close-scan-csv-box");
+  if (btnToggleScanCsv && panelScanCsv) {
+    btnToggleScanCsv.onclick = () => {
+      panelScanCsv.style.display = panelScanCsv.style.display === "none" ? "block" : "none";
+    };
+  }
+  if (btnCloseScanCsv && panelScanCsv) {
+    btnCloseScanCsv.onclick = () => {
+      panelScanCsv.style.display = "none";
+    };
+  }
+
+  const formScanCsv = document.getElementById("form-import-scan-logs-csv");
+  if (formScanCsv) {
+    formScanCsv.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fileInp = document.getElementById("sl-csv-file-input");
+      const textInp = document.getElementById("sl-csv-text-input");
+      const resBox = document.getElementById("sl-csv-import-result");
+      const submitBtn = document.getElementById("btn-submit-scan-csv");
+      if (submitBtn) submitBtn.disabled = true;
+
+      try {
+        let res;
+        if (fileInp && fileInp.files && fileInp.files.length > 0) {
+          const fd = new FormData();
+          fd.append("file", fileInp.files[0]);
+          res = await VP.api("/api/admin/scan-logs/import-csv", { method: "POST", body: fd });
+          fileInp.value = "";
+        } else {
+          const txt = (textInp?.value || "").trim();
+          if (!txt) {
+            VP.toast("Vui lòng chọn file CSV hoặc dán nội dung CSV Nhật Ký Cổng Quét.", "warning");
+            return;
+          }
+          res = await VP.api("/api/admin/scan-logs/import-csv", {
+            method: "POST",
+            body: { content: txt },
+          });
+          textInp.value = "";
+        }
+
+        if (resBox) {
+          resBox.style.display = "block";
+          resBox.className = `adm-alert ${res.error_count > 0 ? "adm-alert--warning" : "adm-alert--success"}`;
+          const errHtml =
+            res.errors && res.errors.length
+              ? `<ul style="margin:6px 0 0 18px;font-size:0.8rem;">${res.errors.map((x) => `<li>${VP.escapeHtml(x)}</li>`).join("")}</ul>`
+              : "";
+          resBox.innerHTML = `
+            <strong>Kết quả Upload CSV Nhật Ký Cổng Quét:</strong>
+            Đã xử lý <strong>${res.total_rows}</strong> dòng &bull;
+            Nhập mới <strong>${res.imported_count}</strong> lượt quét &bull;
+            Bỏ qua trùng lặp <strong>${res.skipped_count}</strong> &bull;
+            Lỗi <strong>${res.error_count}</strong>.${errHtml}
+          `;
+        }
+        VP.toast(`Đã nhập ${res.imported_count} lượt quét mới vào Nhật Ký Cổng Quét!`, "success");
+        loadAdminScanLogsSection();
+        loadDashboard();
+      } catch (err) {
+        VP.toast(err.message || "Không thể nhập file CSV Nhật Ký Cổng Quét.", "danger");
+      } finally {
+        if (submitBtn) submitBtn.disabled = false;
+      }
+    });
   }
 
   // =========================================================================

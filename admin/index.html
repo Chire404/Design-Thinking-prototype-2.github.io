@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0B192C" />
   <title>VeloPass Admin — Trung Tâm Điều Hành &amp; Kiểm Soát Thẻ Vé</title>
   <link rel="icon" type="image/svg+xml" href="../static/icons/logo.svg" />
-  <link rel="stylesheet" href="../static/css/admin.css?v=2.13" />
+  <link rel="stylesheet" href="../static/css/admin.css?v=2.14" />
 </head>
 <body>
   <script>
@@ -296,10 +296,43 @@
                 <button type="button" class="adm-btn adm-btn--outline adm-btn--sm" id="btn-refresh-scan-logs-sec">
                   Làm mới
                 </button>
+                <button type="button" class="adm-btn adm-btn--primary adm-btn--sm" id="btn-toggle-scan-csv-box">
+                  Upload CSV Nhật Ký
+                </button>
                 <button type="button" class="adm-btn adm-btn--emerald adm-btn--sm" id="btn-export-scan-logs-csv">
                   Xuất CSV Nhật Ký Cổng Quét
                 </button>
               </div>
+            </div>
+
+            <!-- CSV UPLOAD PANEL FOR GATE SCAN LOGS -->
+            <div id="scan-csv-upload-panel" style="display:none;background:#F8FAFC;border:1px dashed #94A3B8;border-radius:12px;padding:14px;margin-bottom:16px;">
+              <h3 style="margin:0 0 4px;font-size:0.95rem;">Upload File CSV Nhật Ký Cổng Quét</h3>
+              <p class="adm-muted" style="margin:0 0 10px;">
+                Hỗ trợ tải lên lại đúng định dạng file <code>.csv</code> đã xuất từ hệ thống hoặc file CSV từ cổng kiểm soát độc lập (tự động bỏ qua các bản ghi trùng).
+                Cột mẫu hỗ trợ: <code>Hành khách, Username, Biển số xe, Mã thẻ, Trạng thái, Phân loại lượt quét, Mã lỗi, Biến động ví (VNĐ), Chi tiết / Lý do, Thời gian (UTC)</code>.
+              </p>
+              <form id="form-import-scan-logs-csv">
+                <div class="adm-grid-2">
+                  <div class="adm-field">
+                    <label>Chọn file CSV (.csv)</label>
+                    <input type="file" id="sl-csv-file-input" class="adm-input" accept=".csv,text/csv" />
+                  </div>
+                  <div class="adm-field">
+                    <label>Hoặc dán trực tiếp nội dung CSV</label>
+                    <textarea id="sl-csv-text-input" class="adm-input" rows="2" placeholder="username,card_number,vehicle_plate,status,scan_type,amount,message"></textarea>
+                  </div>
+                </div>
+                <div style="display:flex;align-items:center;gap:10px;margin-top:8px;">
+                  <button type="submit" class="adm-btn adm-btn--emerald adm-btn--sm" id="btn-submit-scan-csv">
+                    Tải lên &amp; Nhập Nhật Ký CSV
+                  </button>
+                  <button type="button" class="adm-btn adm-btn--ghost adm-btn--sm" id="btn-close-scan-csv-box">
+                    Đóng khung upload
+                  </button>
+                </div>
+              </form>
+              <div id="sl-csv-import-result" class="adm-alert" style="display:none;margin-top:10px;"></div>
             </div>
 
             <div class="filter-grid filter-grid--7" style="margin-bottom:16px;">
@@ -331,7 +364,8 @@
                 <thead>
                   <tr>
                     <th>#ID / Mã GD</th>
-                    <th>Hành khách &amp; Biển số</th>
+                    <th>Hành khách</th>
+                    <th>Biển số xe</th>
                     <th>Mã thẻ</th>
                     <th>Phân loại lượt quét</th>
                     <th>Phí qua cổng</th>
@@ -839,7 +873,6 @@
               <select id="tx-f-type" class="adm-select">
                 <option value="">Tất cả loại GD</option>
                 <option value="TOPUP">TOPUP (Nạp tiền)</option>
-                <option value="USAGE">USAGE (Quét QR trừ vé)</option>
                 <option value="PASS_PURCHASE">PASS_PURCHASE (Mua Vé Tháng)</option>
                 <option value="ADJUSTMENT_CREDIT">ADJUSTMENT_CREDIT (+)</option>
                 <option value="ADJUSTMENT_DEBIT">ADJUSTMENT_DEBIT (-)</option>
@@ -1081,9 +1114,9 @@
 
   <script src="../static/vendor/jsQR.js"></script>
   <script>window.__VP_STATIC_SITE__ = true;</script>
-  <script src="../static/vendor/qrcode_svg.js?v=2.13"></script>
-  <script src="../static/js/static_backend.js?v=2.13"></script>
-  <script src="../static/js/api.js?v=2.13"></script>
-  <script src="../static/js/admin_app.js?v=2.13"></script>
+  <script src="../static/vendor/qrcode_svg.js?v=2.14"></script>
+  <script src="../static/js/static_backend.js?v=2.14"></script>
+  <script src="../static/js/api.js?v=2.14"></script>
+  <script src="../static/js/admin_app.js?v=2.14"></script>
 </body>
 </html>
